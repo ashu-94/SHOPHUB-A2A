@@ -6,6 +6,9 @@ dependencies = [
     "a2a-sdk[http-server]==0.3.22",
     "fastapi==0.128.2",
     "httpx>=0.29.0",
+    "langchain-core>=1.9.2",
+    "langchain-openai>=1.8.8",
+    "langgraph>=1.2.25",
     "uvicorn==0.48.0",
 ]
 
