@@ -22,14 +22,25 @@ class FakeLLM:
 
         last_message = messages[-1]
 
-        # Generate an answer after receiving a tool result.
+        # 1. Handle tool responses
         if isinstance(last_message, ToolMessage):
 
-            result = json.loads(last_message.content)
+            try:
+                result = json.loads(last_message.content)
+
+            except (ValueError, TypeError):
+                return AIMessage(
+                    content="Unable to process the tool response."
+                )
+
+            if not isinstance(result, dict):
+                return AIMessage(
+                    content="Invalid response from orders service."
+                )
 
             if result.get("status") is not True:
                 return AIMessage(
-                    content=result.get("message", "Request failed")
+                    content=result.get("message") or "Request failed"
                 )
 
             data = result.get("data")
@@ -38,7 +49,7 @@ class FakeLLM:
                 content=json.dumps(data)
             )
 
-        # Find the latest user message.
+        # 2. Find the latest user message
         user_message = next(
             (
                 message.content
@@ -48,17 +59,46 @@ class FakeLLM:
             ""
         )
 
-        text = user_message.lower()
+        text = str(user_message).lower()
 
         match = re.search(r"\b\d{4}\b", text)
 
-        if "refund" in text or "cancel" in text:
+        # 3. Detect refund and cancellation requests
+        is_refund = bool(
+            re.search(r"\brefund\b", text)
+        )
 
-            return AIMessage(
-                content="Order changes require human approval."
+        is_cancel = bool(
+            re.search(r"\bcancel\b", text)
+        )
+
+        # 4. Handle mutation proposals
+        if is_refund or is_cancel:
+
+            if is_refund and is_cancel:
+
+                return AIMessage(
+                    content="Please specify refund or cancellation."
+                )
+
+            if not match:
+
+                return AIMessage(
+                    content="Please provide the order ID."
+                )
+
+            operation = (
+                "propose_refund"
+                if is_refund
+                else "propose_cancel"
             )
 
-        if match:
+            arguments = {
+                "order_id": int(match.group())
+            }
+
+        # 5. Handle order lookup
+        elif match:
 
             operation = "lookup_order"
 
@@ -66,6 +106,7 @@ class FakeLLM:
                 "order_id": int(match.group())
             }
 
+        # 6. Handle list orders
         elif "order" in text:
 
             operation = "list_orders"
@@ -87,15 +128,19 @@ class FakeLLM:
                     rf"\b{status.lower()}\b",
                     text
                 ):
+
                     arguments["status"] = status
+
                     break
 
+        # 7. Handle unrelated requests
         else:
 
             return AIMessage(
                 content="I can help you with store orders."
             )
 
+        # 8. Return structured tool call
         return AIMessage(
             content="",
             tool_calls=[
