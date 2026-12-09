@@ -19,6 +19,12 @@ from orchestrator.persistence import (
     make_thread_id
 )
 
+from fastapi.responses import StreamingResponse
+
+from orchestrator.streaming import (
+    sse_event,
+    stream_tool_events
+)
 
 STORE_API_URL = os.getenv(
     "STORE_API_URL",
@@ -268,3 +274,120 @@ async def approve_order(
         "decision": request.decision,
         "answer": result["messages"][-1].content
     }
+
+
+@app.post("/chat/stream")
+async def chat_stream(
+    request: ChatRequest,
+    authorization: str = Header(default="")
+):
+
+    identity = await verify_identity(authorization)
+
+    conversation_id = (
+        request.conversation_id
+        or str(uuid4())
+    )
+
+    thread_id = make_thread_id(
+        identity,
+        conversation_id
+    )
+
+    config = {
+        "configurable": {
+            "thread_id": thread_id
+        },
+        "recursion_limit": 15
+    }
+
+    async def generate():
+
+        try:
+
+            async with get_checkpointer() as checkpointer:
+
+                graph = build_graph(
+                    authorization,
+                    checkpointer=checkpointer,
+                    identity=identity
+                )
+
+                snapshot = await graph.aget_state(config)
+
+                if "human_approval" in snapshot.next:
+
+                    yield sse_event(
+                        "approval_required",
+                        {
+                            "conversation_id": conversation_id,
+                            "proposal": snapshot.values.get("proposal")
+                        }
+                    )
+
+                    return
+
+                inputs = {
+                    "messages": [
+                        HumanMessage(
+                            content=request.message
+                        )
+                    ]
+                }
+
+                async for event in stream_tool_events(
+                    graph,
+                    inputs,
+                    config
+                ):
+
+                    yield event
+
+                snapshot = await graph.aget_state(config)
+
+                if "human_approval" in snapshot.next:
+
+                    yield sse_event(
+                        "approval_required",
+                        {
+                            "conversation_id": conversation_id,
+                            "proposal": snapshot.values.get("proposal")
+                        }
+                    )
+
+                    return
+
+                messages = snapshot.values.get(
+                    "messages",
+                    []
+                )
+
+                yield sse_event(
+                    "final_response",
+                    {
+                        "conversation_id": conversation_id,
+                        "answer": (
+                            messages[-1].content
+                            if messages
+                            else "No response generated"
+                        )
+                    }
+                )
+
+        except Exception:
+
+            yield sse_event(
+                "error",
+                {
+                    "message": "Unable to complete the request"
+                }
+            )
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no"
+        }
+    )
