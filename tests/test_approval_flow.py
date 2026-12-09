@@ -1,6 +1,7 @@
 import asyncio
+
 from uuid import uuid4
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 
 import pytest
 
@@ -12,7 +13,8 @@ from orchestrator.graph import build_graph
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_approval_flow(decision, monkeypatch):
+@pytest.mark.parametrize("action", ["refund", "cancel"])
+def test_approval_flow(decision, action, monkeypatch):
 
     monkeypatch.setenv("MODEL_PROVIDER", "fake")
 
@@ -21,12 +23,20 @@ def test_approval_flow(decision, monkeypatch):
         "merchant": "merchant_a"
     }
 
+    authorization = "Bearer dummy"
+
     order = {
         "id": "1002",
         "merchant": "merchant_a",
         "status": "PAID",
         "total": 200
     }
+
+    target_status = (
+        "REFUNDED"
+        if action == "refund"
+        else "CANCELLED"
+    )
 
     async def mock_execute(*args, **kwargs):
 
@@ -40,10 +50,24 @@ def test_approval_flow(decision, monkeypatch):
         with patch(
             "orchestrator.tools.OrdersA2AClient.execute",
             side_effect=mock_execute
-        ) as mock_client:
+        ) as mock_client, patch(
+            "orchestrator.graph.execute_mutation",
+            new_callable=AsyncMock
+        ) as mock_mutation:
+
+            mock_mutation.return_value = {
+                "status": True,
+                "order_id": "1002",
+                "action": action,
+                "new_status": target_status,
+                "message": (
+                    f"Order 1002 successfully "
+                    f"{target_status.lower()}"
+                )
+            }
 
             graph = build_graph(
-                authorization="Bearer dummy",
+                authorization=authorization,
                 checkpointer=InMemorySaver(),
                 identity=identity
             )
@@ -55,18 +79,21 @@ def test_approval_flow(decision, monkeypatch):
                 "recursion_limit": 15
             }
 
+            # 1. Request an order change
+
             result = await graph.ainvoke(
                 {
                     "messages": [
                         HumanMessage(
-                            content="Refund order 1002"
+                            content=f"{action} order 1002"
                         )
                     ]
                 },
                 config=config
             )
 
-            # Verify that the graph pauses.
+            # 2. Verify that the graph pauses
+
             assert "__interrupt__" in result
 
             interrupt_data = (
@@ -78,19 +105,27 @@ def test_approval_flow(decision, monkeypatch):
             assert str(proposal["order_id"]) == "1002"
             assert proposal["merchant"] == "merchant_a"
             assert proposal["amount"] == 200
+            assert proposal["action"] == action
+            assert proposal["proposed_status"] == target_status
             assert proposal["approval_status"] == "PENDING"
 
-            # Only lookup is allowed before approval.
+            # 3. Verify no mutation before approval
+
             assert mock_client.call_count == 1
+
             assert (
                 mock_client.call_args.kwargs["operation"]
                 == "lookup_order"
             )
 
-            print("Proposal created successfully")
+            mock_mutation.assert_not_called()
 
-            # Resume the interrupted graph.
-            await graph.ainvoke(
+            print("Proposal created successfully")
+            print("No mutation before human approval")
+
+            # 4. Resume graph with human decision
+
+            result = await graph.ainvoke(
                 Command(
                     resume={
                         "proposal_id": proposal["proposal_id"],
@@ -100,13 +135,42 @@ def test_approval_flow(decision, monkeypatch):
                 config=config
             )
 
+            # 5. Verify graph completion
+
             snapshot = await graph.aget_state(config)
 
             assert not snapshot.next
+            assert snapshot.values.get("proposal") is None
 
-            # At this stage, no mutation is implemented.
+            # 6. Verify approval or rejection
+
+            if decision == "approve":
+
+                mock_mutation.assert_awaited_once_with(
+                    proposal=proposal,
+                    decision="approve",
+                    authorization=authorization,
+                    identity=identity
+                )
+
+                assert (
+                    target_status.lower()
+                    in result["messages"][-1].content.lower()
+                )
+
+                print(f"{action} executed after approval")
+
+            else:
+
+                mock_mutation.assert_not_called()
+
+                assert (
+                    "rejected"
+                    in result["messages"][-1].content.lower()
+                )
+
+                print("Proposal rejected. No mutation executed")
+
             assert mock_client.call_count == 1
-
-            print(f"Graph resumed with decision: {decision}")
 
     asyncio.run(run())
