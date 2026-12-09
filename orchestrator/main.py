@@ -9,6 +9,13 @@ from langchain_core.messages import HumanMessage
 
 from orchestrator.graph import build_graph
 
+from uuid import uuid4
+
+from orchestrator.persistence import (
+    get_checkpointer,
+    make_thread_id
+)
+
 
 STORE_API_URL = os.getenv(
     "STORE_API_URL",
@@ -28,6 +35,8 @@ class ChatRequest(BaseModel):
         min_length=1,
         max_length=4000
     )
+
+    conversation_id: str | None = None
 
 
 @app.get("/health")
@@ -96,23 +105,44 @@ async def chat(
     authorization: str = Header(default="")
 ):
 
-    await verify_identity(authorization)
+    identity = await verify_identity(authorization)
 
-    graph = build_graph(authorization)
-
-    result = await graph.ainvoke(
-        {
-            "messages": [
-                HumanMessage(
-                    content=request.message
-                )
-            ]
-        },
-        config={
-            "recursion_limit": 10
-        }
+    conversation_id = (
+        request.conversation_id
+        or str(uuid4())
     )
 
+    thread_id = make_thread_id(
+        identity,
+        conversation_id
+    )
+
+    config = {
+        "configurable": {
+            "thread_id": thread_id
+        },
+        "recursion_limit": 10
+    }
+
+    async with get_checkpointer() as checkpointer:
+
+        graph = build_graph(
+            authorization,
+            checkpointer=checkpointer
+        )
+
+        result = await graph.ainvoke(
+            {
+                "messages": [
+                    HumanMessage(
+                        content=request.message
+                    )
+                ]
+            },
+            config=config
+        )
+
     return {
+        "conversation_id": conversation_id,
         "answer": result["messages"][-1].content
     }

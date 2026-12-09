@@ -26,7 +26,7 @@ Order mutations require explicit human approval.
 """
 
 
-def build_graph(authorization: str):
+def build_graph(authorization: str,checkpointer=None):
 
     tools = create_tools(authorization)
 
@@ -64,4 +64,6 @@ def build_graph(authorization: str):
 
     builder.add_edge("tools", "assistant")
 
-    return builder.compile()
+    return builder.compile(
+         checkpointer=checkpointer
+    )

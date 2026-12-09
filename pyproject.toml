@@ -9,6 +9,8 @@ dependencies = [
     "langchain-core>=1.9.2",
     "langchain-openai>=1.8.8",
     "langgraph>=1.2.25",
+    "langgraph-checkpoint-postgres>=3.2.1",
+    "psycopg[binary,pool]>=3.3.10",
     "uvicorn==0.48.0",
 ]
 
