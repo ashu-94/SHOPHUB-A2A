@@ -1,0 +1,58 @@
+services:
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: shophub
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: shophub
+    volumes:
+      - shophub_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shophub -d shophub"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  store-api:
+    build: .
+    command: uvicorn store_api.main:app --host 0.0.0.0 --port 8001
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8001:8001"
+
+  orders-agent:
+    build: .
+    command: uvicorn orders_agent.main:app --host 0.0.0.0 --port 10004
+    environment:
+      STORE_API_URL: http://store-api:8001
+      ORDERS_AGENT_URL: http://orders-agent:10004/
+    depends_on:
+      - store-api
+    ports:
+      - "127.0.0.1:10004:10004"
+
+  orchestrator:
+    build: .
+    command: >
+      sh -c "python -c 'import asyncio; from orchestrator.persistence import initialize_database; asyncio.run(initialize_database())'
+      && uvicorn orchestrator.main:app --host 0.0.0.0 --port 8002"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://shophub:${POSTGRES_PASSWORD}@postgres:5432/shophub
+      STORE_API_URL: http://store-api:8001
+      ORDERS_AGENT_URL: http://orders-agent:10004/
+    depends_on:
+      postgres:
+        condition: service_healthy
+      store-api:
+        condition: service_started
+      orders-agent:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8002:8002"
+
+volumes:
+  shophub_data:
